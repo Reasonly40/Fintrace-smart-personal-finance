@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.deps import DbSession
 from app.core.http import client_ip
 from app.core.pagination import Page
+from app.modules.classification.models import Category
 from app.modules.financial_core import service
 from app.modules.financial_core.enums import (
     TransactionStatus,
@@ -15,12 +16,14 @@ from app.modules.financial_core.enums import (
 )
 from app.modules.financial_core.models import Transaction
 from app.modules.financial_core.schemas import (
+    CategorySummary,
     EntryResponse,
     ReversalRequest,
     ReversalResponse,
     TransactionCreate,
     TransactionDetailResponse,
     TransactionResponse,
+    TransactionUpdate,
 )
 from app.modules.financial_core.service import TxSortField, TxSortOrder
 from app.modules.identity.dependencies import CurrentUser
@@ -43,6 +46,11 @@ def detail_response(
         db, user_id=transaction.user_id, transaction_id=transaction.id
     )
     base = TransactionResponse.model_validate(transaction).model_dump()
+    category = (
+        db.get(Category, transaction.category_id)
+        if transaction.category_id
+        else None
+    )
     return TransactionDetailResponse(
         **base,
         entries=[
@@ -57,6 +65,9 @@ def detail_response(
         ],
         reversed_by_id=service.get_reversal_id(
             db, user_id=transaction.user_id, transaction_id=transaction.id
+        ),
+        category=(
+            CategorySummary.model_validate(category) if category else None
         ),
     )
 
@@ -84,6 +95,7 @@ def create_transaction(
         from_wallet_id=payload.from_wallet_id,
         to_wallet_id=payload.to_wallet_id,
         description=payload.description,
+        category_id=payload.category_id,
     )
     if result.replayed:
         response.status_code = status.HTTP_200_OK
@@ -103,6 +115,7 @@ def list_transactions(
     status_filter: Annotated[
         TransactionStatus | None, Query(alias="status")
     ] = None,
+    category_id: uuid.UUID | None = None,
     occurred_from: datetime | None = None,
     occurred_to: datetime | None = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
@@ -117,6 +130,7 @@ def list_transactions(
         wallet_id=wallet_id,
         transaction_type=transaction_type,
         status=status_filter,
+        category_id=category_id,
         occurred_from=occurred_from,
         occurred_to=occurred_to,
         search=q,
@@ -196,3 +210,20 @@ def reverse_transaction(
         original=detail_response(db, original),
         reversal=detail_response(db, reversal),
     )
+
+@router.patch("/{transaction_id}", response_model=TransactionDetailResponse)
+def update_transaction(
+    transaction_id: uuid.UUID,
+    payload: TransactionUpdate,
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+) -> TransactionDetailResponse:
+    transaction = service.update_transaction_details(
+        db,
+        user_id=user.id,
+        transaction_id=transaction_id,
+        changes=payload.model_dump(exclude_unset=True),
+        ip_address=client_ip(request),
+    )
+    return detail_response(db, transaction)

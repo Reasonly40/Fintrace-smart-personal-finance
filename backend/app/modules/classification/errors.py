@@ -34,3 +34,7 @@ class CategoryAlreadyArchivedError(ConflictError):
 class CategoryNotArchivedError(ConflictError):
     code = "category_not_archived"
     message = "Kategori ini tidak sedang diarsipkan."
+
+class CategoryInactiveError(ConflictError):
+    code = "category_inactive"
+    message = "Kategori diarsipkan dan tidak bisa dipilih untuk transaksi."

@@ -2,12 +2,14 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, aliased
 
+from app.modules.classification import service as category_service
+from app.modules.classification.errors import CategoryInactiveError
 from app.modules.financial_core.balance import wallet_balance
 from app.modules.financial_core.enums import (
     AccountType,
@@ -17,17 +19,22 @@ from app.modules.financial_core.enums import (
     TransactionType,
 )
 from app.modules.financial_core.errors import (
+    CategoryNotAllowedError,
+    CategoryRequiredError,
+    CategoryTypeMismatchError,
     InsufficientBalanceError,
     InvalidAmountError,
     InvalidDateRangeError,
     InvalidTransactionShapeError,
     OpeningBalanceNotAllowedError,
     ReversalNotAllowedError,
+    ReversalNotEditableError,
     SameWalletTransferError,
     TransactionAlreadyReversedError,
     TransactionNotDraftError,
     TransactionNotFoundError,
     TransactionNotPostedError,
+    TransactionReversedError,
     UnsupportedTransactionTypeError,
     WalletNotActiveError,
 )
@@ -160,6 +167,36 @@ def rename_wallet_account(
 # ---------- transaksi ----------
 
 
+CATEGORIZED_TYPES = {TransactionType.INCOME, TransactionType.EXPENSE}
+
+
+def _check_category(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    transaction_type: TransactionType,
+    category_id: uuid.UUID | None,
+) -> None:
+    """Aturan kategori menurut tipe transaksi (bagian 8.6 dan FIN-011).
+
+    Trigger database menjaga ulang kepemilikan, tipe, dan status aktif."""
+    if transaction_type not in CATEGORIZED_TYPES:
+        if category_id is not None:
+            raise CategoryNotAllowedError()
+        return
+    if category_id is None:
+        if transaction_type == TransactionType.EXPENSE:
+            raise CategoryRequiredError()
+        return
+    # Kategori milik orang lain sama saja dengan kategori yang tidak ada
+    category = category_service.get_category(
+        db, user_id=user_id, category_id=category_id
+    )
+    if category.category_type != transaction_type.value:
+        raise CategoryTypeMismatchError()
+    if not category.is_active:
+        raise CategoryInactiveError()
+
 def create_draft(
     db: Session,
     *,
@@ -170,6 +207,7 @@ def create_draft(
     wallet_id: uuid.UUID | None = None,
     from_wallet_id: uuid.UUID | None = None,
     to_wallet_id: uuid.UUID | None = None,
+    category_id: uuid.UUID | None = None,
     description: str | None = None,
 ) -> Transaction:
     """Buat transaksi DRAFT. DRAFT tidak punya entries dan tidak memengaruhi
@@ -213,6 +251,13 @@ def create_draft(
     if any(not wallet.is_active for wallet in wallets):
         raise WalletNotActiveError()
 
+    _check_category(
+        db,
+        user_id=user_id,
+        transaction_type=transaction_type,
+        category_id=category_id,
+    )
+
     transaction = Transaction(
         user_id=user_id,
         transaction_type=transaction_type.value,
@@ -221,6 +266,7 @@ def create_draft(
         wallet_id=wallet_id,
         from_wallet_id=from_wallet_id,
         to_wallet_id=to_wallet_id,
+        category_id=category_id,
         description=description,
         occurred_at=occurred_at,
     )
@@ -337,6 +383,9 @@ def post_transaction(
     kind = TransactionType(transaction.transaction_type)
     if kind not in POSTABLE_TYPES:
         raise UnsupportedTransactionTypeError()
+    
+    if kind == TransactionType.EXPENSE and transaction.category_id is None:
+        raise CategoryRequiredError()
 
     if kind == TransactionType.TRANSFER:
         primary_wallet_id = transaction.from_wallet_id
@@ -513,6 +562,7 @@ def list_transactions(
     wallet_id: uuid.UUID | None = None,
     transaction_type: TransactionType | None = None,
     status: TransactionStatus | None = None,
+    category_id: uuid.UUID | None = None,
     occurred_from: datetime | None = None,
     occurred_to: datetime | None = None,
     search: str | None = None,
@@ -536,6 +586,8 @@ def list_transactions(
         conditions.append(Transaction.transaction_type == transaction_type.value)
     if status is not None:
         conditions.append(Transaction.status == status.value)
+    if category_id is not None:
+        conditions.append(Transaction.category_id == category_id)
     if occurred_from is not None:
         conditions.append(Transaction.occurred_at >= occurred_from)
     if occurred_to is not None:
@@ -580,6 +632,7 @@ def create_draft_with_idempotency(
     wallet_id: uuid.UUID | None = None,
     from_wallet_id: uuid.UUID | None = None,
     to_wallet_id: uuid.UUID | None = None,
+    category_id: uuid.UUID | None = None,
     description: str | None = None,
 ) -> CreateResult:
     """Buat draft; bila ada key, aman diulang. Commit dilakukan di sini."""
@@ -598,6 +651,7 @@ def create_draft_with_idempotency(
                     "to_wallet_id": (
                         str(to_wallet_id) if to_wallet_id else None
                     ),
+                    "category_id": str(category_id) if category_id else None,
                     "occurred_at": occurred_at.isoformat(),
                     "description": description,
                 },
@@ -625,6 +679,7 @@ def create_draft_with_idempotency(
             wallet_id=wallet_id,
             from_wallet_id=from_wallet_id,
             to_wallet_id=to_wallet_id,
+            category_id=category_id,
             description=description,
         )
         if record is not None:
@@ -846,3 +901,76 @@ def reverse_with_idempotency(
     return ReverseResult(
         original_id=transaction_id, reversal_id=reversal.id, replayed=False
     )
+
+
+# ---------- perubahan terkontrol: kategori dan deskripsi ----------
+
+
+def update_transaction_details(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    transaction_id: uuid.UUID,
+    changes: dict[str, Any],
+    ip_address: str | None = None,
+) -> Transaction:
+    """Ubah kategori dan deskripsi (keputusan 2). Nominal, wallet, tipe,
+    status, dan jurnal tidak pernah berubah lewat jalur ini. Perubahan
+    diaudit dalam transaksi database yang sama."""
+    transaction = db.execute(
+        select(Transaction)
+        .where(
+            Transaction.id == transaction_id, Transaction.user_id == user_id
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if transaction is None:
+        raise TransactionNotFoundError()
+    if transaction.transaction_type == TransactionType.REVERSAL:
+        raise ReversalNotEditableError()
+    if transaction.status == TransactionStatus.REVERSED:
+        raise TransactionReversedError()
+
+    kind = TransactionType(transaction.transaction_type)
+    changed: list[str] = []
+    metadata: dict[str, Any] = {}
+    try:
+        if (
+            "category_id" in changes
+            and changes["category_id"] != transaction.category_id
+        ):
+            new_id = changes["category_id"]
+            _check_category(
+                db,
+                user_id=user_id,
+                transaction_type=kind,
+                category_id=new_id,
+            )
+            old_id = transaction.category_id
+            metadata["from_category_id"] = str(old_id) if old_id else None
+            metadata["to_category_id"] = str(new_id) if new_id else None
+            transaction.category_id = new_id
+            changed.append("category_id")
+        if (
+            "description" in changes
+            and changes["description"] != transaction.description
+        ):
+            transaction.description = changes["description"]
+            changed.append("description")
+        if changed:
+            audit.record(
+                db,
+                user_id=user_id,
+                action=audit.AuditAction.TRANSACTION_UPDATED,
+                resource_type="transaction",
+                resource_id=transaction.id,
+                metadata={"fields": changed, **metadata},
+                ip_address=ip_address,
+            )
+            db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(transaction)
+    return transaction

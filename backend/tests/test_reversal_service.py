@@ -18,6 +18,7 @@ from app.modules.financial_core.errors import (
 from app.modules.financial_core.models import LedgerEntry, Transaction
 from app.modules.operations.errors import IdempotencyKeyReusedError
 from app.modules.wallet import service as wallet_service
+from tests.category_helpers import default_category_id
 from tests.ledger_helpers import (
     make_user,
     make_wallet,
@@ -45,6 +46,7 @@ def make_draft(db, user, kind, amount, wallet=None, source=None, target=None):
         wallet_id=wallet.id if wallet else None,
         from_wallet_id=source.id if source else None,
         to_wallet_id=target.id if target else None,
+        category_id=default_category_id(db, kind) if kind == EXPENSE else None,
         occurred_at=datetime.now(UTC),
     )
     db.commit()

@@ -12,6 +12,7 @@ from pydantic import (
 )
 
 from app.core.money import Rupiah
+from app.modules.classification.enums import CategoryType
 from app.modules.financial_core.enums import (
     EntryType,
     TransactionStatus,
@@ -29,6 +30,7 @@ class TransactionCreate(BaseModel):
     wallet_id: uuid.UUID | None = None
     from_wallet_id: uuid.UUID | None = None
     to_wallet_id: uuid.UUID | None = None
+    category_id: uuid.UUID | None = None
     amount: Rupiah
     occurred_at: AwareDatetime
     description: str | None = Field(default=None, max_length=500)
@@ -80,6 +82,7 @@ class TransactionResponse(BaseModel):
     wallet_id: uuid.UUID | None
     from_wallet_id: uuid.UUID | None
     to_wallet_id: uuid.UUID | None
+    category_id: uuid.UUID | None
     description: str | None
     occurred_at: datetime
     posted_at: datetime | None
@@ -96,9 +99,21 @@ class EntryResponse(BaseModel):
     amount: int
 
 
+class CategorySummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    category_type: CategoryType
+    icon: str | None
+    color: str | None
+    is_active: bool
+
+
 class TransactionDetailResponse(TransactionResponse):
     entries: list[EntryResponse]
     reversed_by_id: uuid.UUID | None = None
+    category: CategorySummary | None = None
 
 
 class ReversalRequest(BaseModel):
@@ -118,3 +133,27 @@ class ReversalRequest(BaseModel):
 class ReversalResponse(BaseModel):
     original: TransactionDetailResponse
     reversal: TransactionDetailResponse
+
+
+class TransactionUpdate(BaseModel):
+    """PATCH terkontrol: hanya kategori dan deskripsi. Mengirim null
+    melepas kategori (income) atau mengosongkan deskripsi."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=500)
+
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @model_validator(mode="after")
+    def require_a_change(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("Minimal satu field harus diisi.")
+        return self

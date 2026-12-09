@@ -27,6 +27,7 @@ from app.modules.wallet import service as wallet_service
 from app.modules.wallet.enums import WalletType
 from app.modules.wallet.errors import WalletHasBalanceError
 from app.modules.wallet.models import Wallet
+from tests.category_helpers import default_category_id
 
 # Tes di file ini benar-benar commit; database tes dikosongkan di sekitarnya
 pytestmark = pytest.mark.concurrency
@@ -116,12 +117,14 @@ def setup_world(factory, names=("Satu",)):
 
 def new_draft(factory, user_id, kind, amount, **wallets):
     with factory() as db:
+        expense = getattr(kind, "value", kind) == "EXPENSE"
         tx = ledger_service.create_draft(
             db,
             user_id=user_id,
             transaction_type=kind,
             amount=amount,
             occurred_at=datetime.now(UTC),
+            category_id=default_category_id(db, kind) if expense else None,
             **wallets,
         )
         db.commit()

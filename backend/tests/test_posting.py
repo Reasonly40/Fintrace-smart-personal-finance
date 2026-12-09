@@ -21,6 +21,7 @@ from app.modules.financial_core.models import LedgerEntry
 from app.modules.operations.errors import IdempotencyKeyReusedError
 from app.modules.wallet import service as wallet_service
 from app.modules.wallet.errors import WalletNotFoundError
+from tests.category_helpers import default_category_id
 from tests.ledger_helpers import (
     asset_account,
     control_account,
@@ -42,6 +43,7 @@ def draft(db, user, wallet, kind, amount):
         transaction_type=kind,
         amount=amount,
         wallet_id=wallet.id,
+        category_id=default_category_id(db, kind) if kind == EXPENSE else None,
         occurred_at=datetime.now(UTC),
     )
     db.commit()
@@ -93,6 +95,7 @@ def test_create_draft_stores_a_draft_without_entries(db_session):
         wallet_id=wallet.id,
         occurred_at=datetime.now(UTC),
         description="Makan siang",
+        category_id=default_category_id(db_session, EXPENSE),        
     )
 
     assert tx.status == "DRAFT"

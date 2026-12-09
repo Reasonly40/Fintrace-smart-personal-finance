@@ -78,3 +78,31 @@ class TransactionAlreadyReversedError(ConflictError):
 class ReversalNotAllowedError(ConflictError):
     code = "reversal_not_allowed"
     message = "Transaksi reversal tidak bisa direversal lagi."
+
+
+class CategoryRequiredError(AppError):
+    status_code = 422
+    code = "category_required"
+    message = "Pengeluaran wajib memiliki kategori."
+
+
+class CategoryNotAllowedError(AppError):
+    status_code = 422
+    code = "category_not_allowed"
+    message = "Tipe transaksi ini tidak memakai kategori."
+
+
+class CategoryTypeMismatchError(AppError):
+    status_code = 422
+    code = "category_type_mismatch"
+    message = "Tipe kategori tidak sesuai dengan tipe transaksi."
+
+
+class TransactionReversedError(ConflictError):
+    code = "transaction_reversed"
+    message = "Transaksi yang sudah direversal tidak bisa diubah."
+
+
+class ReversalNotEditableError(ConflictError):
+    code = "reversal_not_editable"
+    message = "Transaksi reversal tidak bisa diubah."

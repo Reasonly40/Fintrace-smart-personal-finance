@@ -37,6 +37,9 @@ def draft_body(
 def new_draft(
     c, wallet_id, kind="INCOME", amount=100_000, occurred_at=OCCURRED, **extra
 ) -> dict:
+    if kind == "EXPENSE" and "category_id" not in extra:
+        # Expense wajib berkategori sejak 3.4; pakai kategori bawaan
+        extra["category_id"] = global_category(c, "Lainnya", "EXPENSE")["id"]
     response = c.post(
         TRANSACTIONS,
         json=draft_body(wallet_id, kind, amount, occurred_at, **extra),

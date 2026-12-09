@@ -15,7 +15,7 @@ from tests.api_helpers import (
     post_tx,
     spend,
 )
-from tests.helpers import csrf_headers, sign_up_and_login
+from tests.helpers import csrf_headers, global_category, sign_up_and_login
 
 
 @pytest.fixture
@@ -33,11 +33,16 @@ def with_key(c, key):
 
 def test_create_draft_success(me):
     wallet = new_wallet(me)
+    category = global_category(me, "Lainnya", "EXPENSE")
 
     response = me.post(
         TRANSACTIONS,
         json=draft_body(
-            wallet["id"], "EXPENSE", 25_000, description="  Makan siang "
+            wallet["id"],
+            "EXPENSE",
+            25_000,
+            description="  Makan siang ",
+            category_id=category["id"],
         ),
         headers=csrf_headers(me),
     )
@@ -49,6 +54,7 @@ def test_create_draft_success(me):
     assert body["amount"] == 25_000
     assert body["currency"] == "IDR"
     assert body["wallet_id"] == wallet["id"]
+    assert body["category_id"] == category["id"]
     assert body["description"] == "Makan siang"
     assert body["posted_at"] is None
     assert body["entries"] == []
