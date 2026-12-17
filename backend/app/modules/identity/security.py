@@ -1,8 +1,14 @@
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 
-# PasswordHasher memakai Argon2id dengan parameter default yang aman
-_hasher = PasswordHasher()
+from app.core.config import settings
+
+# Argon2id; biaya dari konfigurasi (default aman, murah hanya di tes)
+_hasher = PasswordHasher(
+    time_cost=settings.argon2_time_cost,
+    memory_cost=settings.argon2_memory_cost,
+    parallelism=settings.argon2_parallelism,
+)
 
 
 def hash_password(password: str) -> str:
