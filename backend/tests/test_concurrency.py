@@ -1,11 +1,15 @@
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import sessionmaker
 
+from app.modules.budget import service as budget_service
+from app.modules.budget.enums import BudgetPeriodType
+from app.modules.budget.errors import BudgetOverlapError
+from app.modules.budget.models import Budget
 from app.modules.classification import service as category_service
 from app.modules.classification.enums import CategoryType
 from app.modules.classification.errors import CategoryNameTakenError
@@ -455,3 +459,41 @@ def test_concurrent_category_creation_with_one_name_creates_one(sessions):
     assert len(oks(results)) == 1
     assert_only(results, CategoryNameTakenError)
     assert count(sessions, Category, Category.user_id == user_id) == 1
+
+    
+    # ---------- larangan tumpang tindih budget di bawah beban paralel ----------
+
+
+def test_concurrent_overlapping_budgets_create_only_one(sessions):
+    user_id, _ = setup_world(sessions)
+    with sessions() as db:
+        category = category_service.create_category(
+            db,
+            user_id=user_id,
+            name="Kopi",
+            category_type=CategoryType.EXPENSE,
+            icon=None,
+            color=None,
+        )
+        category_id = category.id
+
+    def create(name):
+        def task():
+            with sessions() as db:
+                return budget_service.create_budget(
+                    db,
+                    user_id=user_id,
+                    name=name,
+                    period_type=BudgetPeriodType.MONTHLY,
+                    start_date=date(2026, 11, 10),
+                    end_date=None,
+                    categories=[(category_id, 100_000)],
+                )
+
+        return task
+
+    results = run_parallel([create("A"), create("B"), create("C")])
+
+    assert len(oks(results)) == 1
+    assert_only(results, BudgetOverlapError)
+    assert count(sessions, Budget, Budget.user_id == user_id) == 1

@@ -32,6 +32,9 @@ class AuditAction(StrEnum):
     CATEGORY_UPDATED = "category.updated"
     CATEGORY_ARCHIVED = "category.archived"
     CATEGORY_UNARCHIVED = "category.unarchived"
+    BUDGET_CREATED = "budget.created"
+    BUDGET_UPDATED = "budget.updated"
+    BUDGET_ARCHIVED = "budget.archived"
 
 
 def record(
