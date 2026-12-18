@@ -265,6 +265,125 @@ def run(base_url: str) -> int:
         r.text,
     )
 
+    # ---- budget ----
+    r = s.call(
+        "POST",
+        f"{API}/budgets",
+        json={
+            "name": "Budget November",
+            "period_type": "MONTHLY",
+            "start_date": "2026-11-10",
+            "categories": [
+                {"category_id": kopi["id"], "amount_limit": 300_000},
+                {"category_id": lainnya["id"], "amount_limit": 500_000},
+            ],
+        },
+    )
+    budget = r.json() if r.status_code == 201 else {}
+    ok = s.check(
+        "buat budget bulanan (periode dihitung server)",
+        r.status_code == 201
+        and budget.get("start_date") == "2026-11-01"
+        and budget.get("end_date") == "2026-11-30"
+        and budget.get("total_limit") == 800_000,
+        r.text,
+    )
+    if not ok:
+        return s.finish()
+
+    def budget_progress():
+        return s.call("GET", f"{API}/budgets/{budget['id']}/progress").json()
+
+    def line(data, name):
+        return next(i for i in data["items"] if i["category"]["name"] == name)
+
+    data = budget_progress()
+    s.check(
+        "progres awal: expense yang sudah direversal tidak dihitung",
+        line(data, "Kopi Smoke")["spent"] == 0 and line(data, "Lainnya")["spent"] == 0,
+        str(data),
+    )
+
+    r = draft("EXPENSE", bca["id"], 240_000, category_id=kopi["id"])
+    kopi_expense = r.json()
+    s.check("posting expense kopi 240.000", post(kopi_expense["id"]).status_code == 200)
+    line_kopi = line(budget_progress(), "Kopi Smoke")
+    s.check(
+        "progres: 240.000 dari 300.000 = 80 persen, WARNING",
+        line_kopi["spent"] == 240_000
+        and line_kopi["percent_used"] == 80
+        and line_kopi["status"] == "WARNING",
+        str(line_kopi),
+    )
+
+    r = draft("EXPENSE", bca["id"], 100_000, category_id=kopi["id"])
+    pending = r.json()
+    line_kopi = line(budget_progress(), "Kopi Smoke")
+    s.check(
+        "draft dilaporkan terpisah dan tidak masuk realisasi",
+        line_kopi["draft_amount"] == 100_000 and line_kopi["spent"] == 240_000,
+        str(line_kopi),
+    )
+    r = post(pending["id"])
+    s.check(
+        "posting di atas batas tetap diterima (hanya peringatan)",
+        r.status_code == 200,
+        r.text,
+    )
+    line_kopi = line(budget_progress(), "Kopi Smoke")
+    s.check(
+        "progres: EXCEEDED dengan sisa negatif",
+        line_kopi["status"] == "EXCEEDED" and line_kopi["remaining"] == -40_000,
+        str(line_kopi),
+    )
+    s.check("saldo BCA 560.000", balance(bca["id"]) == 560_000)
+
+    r = s.call(
+        "POST",
+        f"{API}/budgets",
+        json={
+            "name": "Tumpang",
+            "period_type": "MONTHLY",
+            "start_date": "2026-11-20",
+            "categories": [{"category_id": kopi["id"], "amount_limit": 1_000}],
+        },
+    )
+    s.check(
+        "budget tumpang tindih ditolak",
+        r.status_code == 409 and s.error_code(r) == "budget_period_overlap",
+        r.text,
+    )
+
+    r = s.call(
+        "PATCH",
+        f"{API}/budgets/{budget['id']}",
+        json={
+            "name": "Budget November (revisi)",
+            "categories": [
+                {"category_id": kopi["id"], "amount_limit": 400_000},
+                {"category_id": lainnya["id"], "amount_limit": 500_000},
+            ],
+        },
+    )
+    s.check("ubah nama dan batas budget", r.status_code == 200, r.text)
+    line_kopi = line(budget_progress(), "Kopi Smoke")
+    s.check(
+        "setelah batas naik: 85 persen, WARNING",
+        line_kopi["percent_used"] == 85 and line_kopi["status"] == "WARNING",
+        str(line_kopi),
+    )
+
+    r = s.call("POST", f"{API}/budgets/{budget['id']}/archive")
+    s.check("arsipkan budget", r.status_code == 200, r.text)
+    r = s.call("PATCH", f"{API}/budgets/{budget['id']}", json={"name": "Baru"})
+    s.check(
+        "budget terarsip tidak bisa diubah",
+        r.status_code == 409 and s.error_code(r) == "budget_archived",
+        r.text,
+    )
+    r = s.call("GET", f"{API}/budgets/{budget['id']}/progress")
+    s.check("progres budget terarsip tetap terbaca", r.status_code == 200, r.text)
+
     # ---- arsip wallet ----
     r = s.call("POST", f"{API}/wallets/{bca['id']}/archive")
     s.check(
@@ -288,6 +407,9 @@ def run(base_url: str) -> int:
         "transaction.posted",
         "transaction.updated",
         "transaction.reversed",
+        "budget.created",
+        "budget.updated",
+        "budget.archived",
     }
     s.check("jejak audit lengkap", expected <= seen, f"kurang: {expected - seen}")
 

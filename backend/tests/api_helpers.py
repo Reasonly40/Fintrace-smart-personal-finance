@@ -133,3 +133,33 @@ def global_category(c, name, kind) -> dict:
     found = [item for item in items if item["name"] == name]
     assert len(found) == 1, items
     return found[0]
+
+
+BUDGETS = "/api/v1/budgets"
+
+
+def limit_line(category, amount) -> dict:
+    return {"category_id": category["id"], "amount_limit": amount}
+
+
+def new_budget(
+    c,
+    categories,
+    name="November",
+    period_type="MONTHLY",
+    start_date="2026-11-10",
+    **extra,
+) -> dict:
+    response = c.post(
+        BUDGETS,
+        json={
+            "name": name,
+            "period_type": period_type,
+            "start_date": start_date,
+            "categories": categories,
+            **extra,
+        },
+        headers=csrf_headers(c),
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
